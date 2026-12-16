@@ -32,7 +32,11 @@
   <div id="results" class="card" hidden></div>
   <div id="friendBar" class="card" hidden>
     <span id="friendText"></span>
-    <button id="friendClose" class="chip">Close</button>
+    <span class="fb-btns"><button id="friendCompare" class="chip">Compare</button><button id="friendClose" class="chip">Close</button></span>
+  </div>
+  <div id="reminder" class="card" hidden>
+    <span>It's been a month since your last backup. Save a copy of your cities?</span>
+    <span class="fb-btns"><button id="remLater" class="chip ghost">Later</button><button id="remSave" class="chip solid">Save</button></span>
   </div>
 </header>
 
@@ -54,7 +58,8 @@
     <h1>More</h1>
     <div class="group">
       <h2>Backup</h2>
-      <p class="muted">Your data lives only in this browser on this device. Save a backup file now and then so nothing gets lost.</p>
+      <p class="muted">Your data lives only in this browser on this device. Save a backup file now and then so nothing gets lost. The app reminds you once a month.</p>
+      <p class="small muted" id="backupInfo"></p>
       <button class="row-btn" id="exportBtn">Save to file (.json)</button>
       <label class="row-btn" for="importFile">Load from file and add to mine</label>
       <input type="file" id="importFile" accept=".json,application/json" hidden>
@@ -64,7 +69,7 @@
       <button class="row-btn" id="shareBtn">Copy a link to my map</button>
       <label class="row-btn" for="friendFile">Open a friend's map from a file</label>
       <input type="file" id="friendFile" accept=".json,application/json" hidden>
-      <p class="muted">Your friend sees your map read-only. Their own cities stay untouched.</p>
+      <p class="muted">Your friend sees your map read-only. Their own cities stay untouched. When you open a friend's map, tap Compare to see the cities you share.</p>
     </div>
     <div class="group">
       <h2>Appearance</h2>
@@ -100,6 +105,16 @@
     <div class="dlg-actions">
       <button id="dlgNo" class="chip">Cancel</button>
       <button id="dlgYes" class="chip solid">Yes</button>
+    </div>
+  </div>
+</div>
+
+<div id="poster" class="scrim" hidden>
+  <div class="card dlg poster-dlg" role="dialog" aria-modal="true" aria-label="Summary picture">
+    <div id="posterOut"></div>
+    <div class="dlg-actions">
+      <button id="posterClose" class="chip">Close</button>
+      <button id="posterShare" class="chip solid">Share or save</button>
     </div>
   </div>
 </div>

@@ -30,7 +30,6 @@ const plural = (n, one, many) => n === 1 ? one : many;
 const cities = n => `${n} ${plural(n, 'city', 'cities')}`;
 const countries = n => `${n} ${plural(n, 'country', 'countries')}`;
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-const fmtDate = s => { if (!s) return ''; const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }); };
 
 /* ---------- storage (IndexedDB, falls back to memory) ---------- */
 const db = (() => {
@@ -109,13 +108,32 @@ function norm(it) {
 
 const CITY_Q = { polygon_geojson: 1, polygon_threshold: 0.0005, addressdetails: 1 };
 
+// Visits: an optional count and optional years. Older saves had one "date"; it becomes a year.
+const YEAR_RE = /^(19|20)\d\d$/;
+function normRec(c) {
+  let years = Array.isArray(c.years) ? c.years.map(String).filter(y => YEAR_RE.test(y)) : [];
+  if (!years.length && /^\d{4}-\d{2}-\d{2}$/.test(c.date || '')) years = [c.date.slice(0, 4)];
+  years = [...new Set(years)].sort();
+  const visits = Math.max(1, Math.min(999, Math.round(+c.visits) || 1), years.length);
+  const r = { ...c, years, visits, note: String(c.note || '') };
+  delete r.date; delete r.who;
+  return r;
+}
+const visitText = c => {
+  const parts = [];
+  if (c.visits > 1) parts.push(`${c.visits} visits`);
+  if (c.years && c.years.length) parts.push(c.years.join(', '));
+  return parts.join(' · ');
+};
+
 /* ---------- state ---------- */
 const mine = { cities: new Map() };
 const countryGeo = new Map(); // shared cache of country borders
 let view = null; // a friend's map: { cities: Map, label }
+let compare = null; // merged map of mine + friend's when comparing
 let selId = null;
 let candidate = null;
-const data = () => view || mine;
+const data = () => compare || view || mine;
 
 /* ---------- theme ---------- */
 const mq = matchMedia('(prefers-color-scheme: dark)');
@@ -124,8 +142,8 @@ const resolvedTheme = () => themePref === 'auto' ? (mq.matches ? 'dark' : 'light
 let theme = resolvedTheme();
 document.documentElement.dataset.theme = theme;
 const colors = () => theme === 'dark'
-  ? { accent: '#ff6a4d', country: '#8c97ff', ink: '#ffffff', halo: '#1d2026' }
-  : { accent: '#ff5a3c', country: '#5b6cff', ink: '#16181d', halo: '#ffffff' };
+  ? { accent: '#ff6a4d', country: '#8c97ff', ink: '#ffffff', halo: '#1d2026', friend: '#38bdf8', both: '#c084fc' }
+  : { accent: '#ff5a3c', country: '#5b6cff', ink: '#16181d', halo: '#ffffff', friend: '#0ea5e9', both: '#a855f7' };
 
 /* ---------- map ---------- */
 const map = new maplibregl.Map({
@@ -162,17 +180,18 @@ function addLayers() {
   } }, before);
   map.addLayer({ id: 'preview-fill', type: 'fill', source: 'preview', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': c.ink, 'fill-opacity': 0.08 } }, before);
   map.addLayer({ id: 'preview-line', type: 'line', source: 'preview', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'line-color': c.ink, 'line-width': 2, 'line-dasharray': [2, 1.5], 'line-opacity': 0.7 } }, before);
+  const who = ['match', ['get', 'who'], 'friend', c.friend, 'both', c.both, c.accent];
   map.addLayer({ id: 'city-fill', type: 'fill', source: 'cities', paint: {
-    'fill-color': c.accent, 'fill-opacity': ['case', ['boolean', ['feature-state', 'sel'], false], 0.62, 0.4]
+    'fill-color': who, 'fill-opacity': ['case', ['boolean', ['feature-state', 'sel'], false], 0.62, 0.4]
   } }, before);
   map.addLayer({ id: 'city-line', type: 'line', source: 'cities', paint: {
-    'line-color': c.accent, 'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 2.6, 1.3]
+    'line-color': who, 'line-width': ['case', ['boolean', ['feature-state', 'sel'], false], 2.6, 1.3]
   } }, before);
   map.addLayer({ id: 'preview-pt', type: 'circle', source: 'preview', filter: ['==', ['geometry-type'], 'Point'], paint: {
     'circle-radius': 9, 'circle-color': 'rgba(0,0,0,0)', 'circle-stroke-color': c.ink, 'circle-stroke-width': 2
   } });
   map.addLayer({ id: 'pts', type: 'circle', source: 'pts', paint: {
-    'circle-color': c.accent,
+    'circle-color': who,
     'circle-radius': ['interpolate', ['linear'], ['zoom'], 1, 3, 5, 5, 10, 7],
     'circle-stroke-color': c.halo,
     'circle-stroke-width': 1.5,
@@ -186,8 +205,8 @@ function setSrc(id, fc) { const s = map.getSource(id); if (s) s.setData(fc); }
 function refresh() {
   const list = [...data().cities.values()];
   if (mapReady) {
-    setSrc('cities', { type: 'FeatureCollection', features: list.filter(c => c.geom).map(c => ({ type: 'Feature', properties: { id: c.id }, geometry: c.geom })) });
-    setSrc('pts', { type: 'FeatureCollection', features: list.map(c => ({ type: 'Feature', properties: { id: c.id, poly: !!c.geom }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })) });
+    setSrc('cities', { type: 'FeatureCollection', features: list.filter(c => c.geom).map(c => ({ type: 'Feature', properties: { id: c.id, who: c.who || 'me' }, geometry: c.geom })) });
+    setSrc('pts', { type: 'FeatureCollection', features: list.map(c => ({ type: 'Feature', properties: { id: c.id, poly: !!c.geom, who: c.who || 'me' }, geometry: { type: 'Point', coordinates: [c.lon, c.lat] } })) });
     const ccs = new Set(list.map(c => c.cc).filter(Boolean));
     setSrc('countries', { type: 'FeatureCollection', features: [...ccs].filter(cc => countryGeo.has(cc)).map(cc => ({ type: 'Feature', properties: { id: cc }, geometry: countryGeo.get(cc) })) });
     if (selId) try { map.setFeatureState({ source: 'cities', id: selId }, { sel: true }); } catch (e) {}
@@ -206,7 +225,7 @@ function fitTo(c) {
   if (c.bbox && c.bbox.every(Number.isFinite)) map.fitBounds([[c.bbox[0], c.bbox[1]], [c.bbox[2], c.bbox[3]]], { padding: pad(), maxZoom: 13, duration: 900 });
   else map.flyTo({ center: [c.lon, c.lat], zoom: 11, duration: 900 });
 }
-function fitAll(animate = true) {
+function fitAll(animate = true, padding = pad()) {
   const list = [...data().cities.values()];
   if (!list.length) { map.flyTo({ center: [12, 48], zoom: 2.6, duration: animate ? 900 : 0 }); return; }
   let w = 180, s = 90, e = -180, n = -90;
@@ -214,7 +233,7 @@ function fitAll(animate = true) {
     const b = c.bbox && c.bbox.every(Number.isFinite) ? c.bbox : [c.lon, c.lat, c.lon, c.lat];
     w = Math.min(w, b[0]); s = Math.min(s, b[1]); e = Math.max(e, b[2]); n = Math.max(n, b[3]);
   });
-  map.fitBounds([[w, s], [e, n]], { padding: pad(), maxZoom: 11, duration: animate ? 900 : 0 });
+  map.fitBounds([[w, s], [e, n]], { padding, maxZoom: 11, duration: animate ? 900 : 0 });
 }
 
 /* ---------- country borders ---------- */
@@ -268,7 +287,7 @@ async function search(text) {
     renderResults(mineHits, found);
   } catch (e) {
     if (seq !== searchSeq) return;
-    renderResults(mineHits, [], 'Search did not respond. Check your connection and try again.');
+    renderResults(mineHits, [], navigator.onLine === false ? "You're offline. Search needs internet, but your map still works." : 'Search did not respond. Check your connection and try again.');
   }
 }
 
@@ -347,69 +366,113 @@ sheet.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]');
   if (!b) return;
   const act = b.dataset.act;
+  const id = b.dataset.id;
   if (act === 'close') { clearPreview(); closeSheet(); }
   else if (act === 'add' && candidate) addCity(candidate);
-  else if (act === 'zoom') { const c = data().cities.get(b.dataset.id); if (c) fitTo(c); }
-  else if (act === 'del') delCity(b.dataset.id);
-  else if (act === 'today') { const inp = sheet.querySelector('[data-f=date]'); inp.value = todayStr(); inp.dispatchEvent(new Event('change', { bubbles: true })); }
+  else if (act === 'zoom') { const c = data().cities.get(id); if (c) fitTo(c); }
+  else if (act === 'del') delCity(id);
+  else if (act === 'details') { detailsOpen = !detailsOpen; openCity(id, false); }
+  else if (act === 'vis-' || act === 'vis+' || act === 'yrm') {
+    const c = mine.cities.get(id);
+    if (!c || view) return;
+    if (act === 'vis+') c.visits = Math.min(999, (c.visits || 1) + 1);
+    if (act === 'vis-') c.visits = Math.max(1, (c.visits || 1) - 1, c.years.length);
+    if (act === 'yrm') c.years = c.years.filter(y => y !== b.dataset.y);
+    saveCity(c); openCity(id, false);
+  }
 });
 
 let noteTimer = null;
-function onField(e) {
-  const f = e.target.dataset.f;
-  if (!f || view) return;
-  const c = mine.cities.get(e.target.dataset.id);
-  if (!c) return;
-  c[f] = e.target.value;
+function saveCity(c, delay = 0) {
   clearTimeout(noteTimer);
-  noteTimer = setTimeout(() => { db.put('cities', c); if (!$('totals').hidden) renderTotals(); }, 300);
+  noteTimer = setTimeout(() => { db.put('cities', c); if (!$('totals').hidden) renderTotals(); }, delay);
 }
-sheet.addEventListener('input', onField);
-sheet.addEventListener('change', onField);
+sheet.addEventListener('input', e => {
+  if (e.target.dataset.f !== 'note' || view) return;
+  const c = mine.cities.get(e.target.dataset.id);
+  if (c) { c.note = e.target.value; saveCity(c, 400); }
+});
+sheet.addEventListener('change', e => {
+  if (e.target.dataset.f !== 'year' || view) return;
+  const c = mine.cities.get(e.target.dataset.id);
+  const y = e.target.value;
+  if (!c || !YEAR_RE.test(y)) return;
+  if (!c.years.includes(y)) c.years = [...c.years, y].sort();
+  c.visits = Math.max(c.visits || 1, c.years.length);
+  saveCity(c); openCity(c.id, false);
+});
 
+let detailsOpen = false;
+const yearOptions = () => { const now = new Date().getFullYear(); let o = ''; for (let y = now; y >= 1950; y--) o += `<option value="${y}">${y}</option>`; return o; };
+const CLOSE_BTN = '<button class="icon-btn x" data-act="close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>';
+
+let openedId = null;
 function openCity(id, fly) {
   const c = data().cities.get(id);
   if (!c) return;
+  if (id !== openedId) { detailsOpen = false; openedId = id; }
   candidate = null; setSrc('preview', EMPTY);
   select(id);
   if (fly) fitTo(c);
-  const n = [...data().cities.values()].filter(x => x.cc === c.cc).length;
   const sub = [c.region, countryName(c.cc, c.country)].filter(Boolean).join(' · ');
-  const fields = view
-    ? `${c.date ? `<p class="note">When: ${esc(fmtDate(c.date))}</p>` : ''}${c.note ? `<p class="note">${esc(c.note)}</p>` : ''}`
-    : `<label class="field">When you were there
-         <span style="display:flex;gap:8px"><input type="date" data-f="date" data-id="${esc(c.id)}" value="${esc(c.date || '')}" max="${todayStr()}"><button class="chip" data-act="today" type="button">Today</button></span>
-       </label>
-       <label class="field">Note
-         <textarea data-f="note" data-id="${esc(c.id)}" placeholder="Who you went with, what you liked…">${esc(c.note || '')}</textarea>
-       </label>`;
+  const eid = esc(c.id);
+  let badge, body = '';
+  if (compare) {
+    badge = { both: 'You both have been here', me: 'Only you have been here', friend: 'Only your friend has been here' }[c.who];
+  } else {
+    const n = [...data().cities.values()].filter(x => x.cc === c.cc).length;
+    badge = `${view ? 'Visited' : 'In your collection'} · ${cities(n)} in this country`;
+  }
+  const vt = visitText(c);
+  if (view) {
+    body = `${vt ? `<p class="note">${esc(vt)}</p>` : ''}${c.note ? `<p class="note">${esc(c.note)}</p>` : ''}`;
+  } else {
+    body = `${vt && !detailsOpen ? `<p class="note">${esc(vt)}</p>` : ''}
+      ${c.note && !detailsOpen ? `<p class="note">${esc(c.note)}</p>` : ''}
+      <div class="details" ${detailsOpen ? '' : 'hidden'}>
+        <div class="frow"><span>Times visited</span>
+          <span class="stepper"><button data-act="vis-" data-id="${eid}" aria-label="One less">−</button><b>${c.visits || 1}</b><button data-act="vis+" data-id="${eid}" aria-label="One more">+</button></span>
+        </div>
+        <div class="frow"><span>Years <small>(optional)</small></span>
+          <span class="ychips">${c.years.map(y => `<button class="ychip" data-act="yrm" data-id="${eid}" data-y="${esc(y)}" aria-label="Remove ${esc(y)}">${esc(y)} ×</button>`).join('')}
+            <select data-f="year" data-id="${eid}" aria-label="Add a year"><option value="">+ year</option>${yearOptions()}</select></span>
+        </div>
+        <label class="field"><span>Note <small>(optional)</small></span>
+          <textarea data-f="note" data-id="${eid}" placeholder="Who you went with, what you liked…">${esc(c.note)}</textarea>
+        </label>
+      </div>`;
+  }
   openSheet(`
     <div class="sh-head">
       <span class="flag">${flag(c.cc)}</span>
       <div><h3>${esc(c.name)}</h3><p>${esc(sub)}</p></div>
-      <button class="icon-btn x" data-act="close" aria-label="Close"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      ${CLOSE_BTN}
     </div>
-    <span class="badge">✓ ${view ? 'Visited' : 'In your collection'} · ${esc(cities(n))} in this country</span>
-    ${fields}
+    <span class="badge${c.who && c.who !== 'me' ? ' ' + c.who : ''}">✓ ${esc(badge)}</span>
+    ${body}
     <div class="sh-actions">
-      <button class="chip" data-act="zoom" data-id="${esc(c.id)}">Zoom in</button>
-      ${view ? '' : `<button class="chip danger" data-act="del" data-id="${esc(c.id)}">Delete</button>`}
+      ${view ? '' : `<button class="chip" data-act="details" data-id="${eid}" aria-expanded="${detailsOpen}">${detailsOpen ? 'Done' : 'Visits & note'}</button>`}
+      <button class="chip ghost" data-act="zoom" data-id="${eid}">Zoom in</button>
+      ${view ? '' : `<button class="chip danger" data-act="del" data-id="${eid}">Delete</button>`}
     </div>`);
 }
 
 async function addCity(c) {
-  const rec = { ...c, date: '', note: '', added: Date.now() };
+  const rec = normRec({ ...c, visits: 1, years: [], note: '', added: Date.now() });
   mine.cities.set(rec.id, rec);
   await db.put('cities', rec);
-  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+  if (!ls.get('backupBase', '')) ls.set('backupBase', String(Date.now()));
+  askPersist();
   candidate = null; setSrc('preview', EMPTY);
   refresh();
+  detailsOpen = false;
   openCity(rec.id, false);
   const n = [...mine.cities.values()].filter(x => x.cc === rec.cc).length;
   const cn = countryName(rec.cc, rec.country);
   toast(n === 1 ? `New country: ${flag(rec.cc)} ${cn}` : `${flag(rec.cc)} ${cn}: ${cities(n)} so far`);
   ensureCountry(rec.cc);
 }
+function askPersist() { try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {} }
 
 function delCity(id) {
   const c = mine.cities.get(id);
@@ -448,47 +511,73 @@ $('tabs').addEventListener('click', e => { const b = e.target.closest('button');
 
 /* ---------- totals ---------- */
 const openCountries = new Set();
-function renderTotals() {
-  const list = [...data().cities.values()];
+function groupByCountry(list) {
   const groups = new Map();
   list.forEach(c => { const k = c.cc || '?'; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); });
-  const rows = [...groups.entries()].map(([cc, arr]) => ({ cc, arr, name: countryName(cc, arr[0].country) }))
+  return [...groups.entries()].map(([cc, arr]) => ({ cc, arr, name: countryName(cc, arr[0].country) }))
     .sort((a, b) => b.arr.length - a.arr.length || a.name.localeCompare(b.name, 'en'));
-  document.querySelector('#totals h1').textContent = view ? "Friend's collection" : 'My collection';
+}
+const byName = (a, b) => (b.years.slice(-1)[0] || '').localeCompare(a.years.slice(-1)[0] || '') || a.name.localeCompare(b.name, 'en');
+const cityLi = c => `<li><button data-city="${esc(c.id)}"><span>${c.who === 'both' ? '● ' : ''}${esc(c.name)}</span><small>${esc(visitText(c))}</small></button></li>`;
+
+function renderTotals() {
+  const list = [...data().cities.values()];
+  const rows = groupByCountry(list);
+  document.querySelector('#totals h1').textContent = compare ? 'You and your friend' : view ? "Friend's collection" : 'My collection';
   if (!list.length) {
     $('totalsBody').innerHTML = `<div class="empty"><b>Nothing here yet</b>Find a city with search, or just tap the map where you've been.</div>`;
     return;
   }
-  const year = String(new Date().getFullYear());
-  const thisYear = list.filter(c => (c.date || '').startsWith(year)).length;
   const nC = rows.filter(r => r.cc !== '?').length;
   const max = rows[0].arr.length;
+  const rowHtml = (r, i, right, bar) => `
+      <div class="crow${openCountries.has(r.cc) ? ' open' : ''}" data-cc="${esc(r.cc)}">
+        <button aria-expanded="${openCountries.has(r.cc)}">
+          <span class="rank">${i + 1}</span>
+          <span class="flag">${flag(r.cc)}</span>
+          <span><span class="nm">${esc(r.name)}</span>${bar}</span>
+          ${right}
+        </button>
+        <ul>${r.arr.sort(byName).map(cityLi).join('')}</ul>
+      </div>`;
+  if (compare) {
+    const k = w => list.filter(c => c.who === w).length;
+    const ccOf = w => new Set(list.filter(c => c.who === w || c.who === 'both').map(c => c.cc));
+    const mineCc = ccOf('me'), frCc = ccOf('friend');
+    const sharedCc = [...mineCc].filter(cc => frCc.has(cc)).length;
+    $('totalsBody').innerHTML = `
+      <div class="stats">
+        <div class="stat both"><b>${k('both')}</b><span>in common</span></div>
+        <div class="stat hl"><b>${k('me')}</b><span>only you</span></div>
+        <div class="stat friend"><b>${k('friend')}</b><span>only your friend</span></div>
+      </div>
+      <p class="world">You have been to ${countries(mineCc.size)}, your friend to ${countries(frCc.size)}. ${sharedCc} in common.</p>
+      <div class="vs-head"><span class="me">You</span><span class="fr">Friend</span></div>
+      <div class="clist">${rows.map((r, i) => {
+        const you = r.arr.filter(c => c.who !== 'friend').length, fr = r.arr.filter(c => c.who !== 'me').length;
+        return rowHtml(r, i, `<span class="vs"><b class="me">${you}</b><b class="fr">${fr}</b></span>`, '');
+      }).join('')}</div>`;
+    return;
+  }
+  const year = String(new Date().getFullYear());
+  const thisYear = list.filter(c => c.years.includes(year)).length;
   const years = new Map();
-  list.forEach(c => { if (c.date) { const y = c.date.slice(0, 4); years.set(y, (years.get(y) || 0) + 1); } });
+  list.forEach(c => c.years.forEach(y => years.set(y, (years.get(y) || 0) + 1)));
   const ys = [...years.entries()].sort((a, b) => b[0].localeCompare(a[0]));
   const ymax = Math.max(1, ...ys.map(y => y[1]));
-  const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || a.name.localeCompare(b.name, 'en');
   $('totalsBody').innerHTML = `
+    <button class="row-btn poster-btn" data-act="poster">Make a summary picture to share</button>
     <div class="stats">
       <div class="stat hl"><b>${list.length}</b><span>${plural(list.length, 'city', 'cities')}</span></div>
       <div class="stat"><b>${nC}</b><span>${plural(nC, 'country', 'countries')}</span></div>
       <div class="stat"><b>${thisYear}</b><span>in ${year}</span></div>
     </div>
     <div class="world">${Math.round(nC / WORLD * 100)}% of the world's countries<div class="bar"><i style="width:${Math.min(100, nC / WORLD * 100)}%"></i></div></div>
-    <div class="clist">${rows.map((r, i) => `
-      <div class="crow${openCountries.has(r.cc) ? ' open' : ''}" data-cc="${esc(r.cc)}">
-        <button aria-expanded="${openCountries.has(r.cc)}">
-          <span class="rank">${i + 1}</span>
-          <span class="flag">${flag(r.cc)}</span>
-          <span><span class="nm">${esc(r.name)}</span><div class="bar"><i style="width:${r.arr.length / max * 100}%"></i></div></span>
-          <span class="cnt">${r.arr.length}</span>
-        </button>
-        <ul>${r.arr.sort(byDate).map(c => `<li><button data-city="${esc(c.id)}"><span>${esc(c.name)}</span><small>${esc(fmtDate(c.date))}</small></button></li>`).join('')}</ul>
-      </div>`).join('')}
-    </div>
+    <div class="clist">${rows.map((r, i) => rowHtml(r, i, `<span class="cnt">${r.arr.length}</span>`, `<div class="bar"><i style="width:${r.arr.length / max * 100}%"></i></div>`)).join('')}</div>
     ${ys.length ? `<div class="years"><h2>By year</h2>${ys.map(([y, n]) => `<div class="yrow"><span>${esc(y)}</span><div class="bar"><i style="width:${n / ymax * 100}%"></i></div><b>${n}</b></div>`).join('')}</div>` : ''}`;
 }
 $('totalsBody').addEventListener('click', e => {
+  if (e.target.closest('[data-act=poster]')) { makePoster(); return; }
   const cb = e.target.closest('[data-city]');
   if (cb) { setTab('map'); openCity(cb.dataset.city, true); return; }
   const row = e.target.closest('.crow');
@@ -526,28 +615,52 @@ function exportObj() {
   const list = [...mine.cities.values()];
   const ccs = new Set(list.map(c => c.cc));
   return {
-    app: 'CityCollection', version: 1, exported: new Date().toISOString(),
+    app: 'CityCollection', version: 2, exported: new Date().toISOString(),
     cities: list,
     countries: [...ccs].filter(cc => countryGeo.has(cc)).map(cc => ({ cc, geom: countryGeo.get(cc) }))
   };
 }
-$('exportBtn').addEventListener('click', async () => {
-  if (!mine.cities.size) { toast('Nothing to save yet'); return; }
-  const name = `city-collection-${todayStr()}.json`;
-  const blob = new Blob([JSON.stringify(exportObj())], { type: 'application/json' });
+async function shareOrDownload(blob, name, title) {
   try {
-    const file = new File([blob], name, { type: 'application/json' });
+    const file = new File([blob], name, { type: blob.type });
     if (navigator.canShare && navigator.canShare({ files: [file] }) && matchMedia('(pointer:coarse)').matches) {
-      await navigator.share({ files: [file], title: 'My cities' });
-      return;
+      await navigator.share({ files: [file], title });
+      return true;
     }
-  } catch (e) { if (e && e.name === 'AbortError') return; }
+  } catch (e) { if (e && e.name === 'AbortError') return false; }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
-  toast('File saved');
-});
+  return true;
+}
+async function doBackup() {
+  if (!mine.cities.size) { toast('Nothing to save yet'); return; }
+  const blob = new Blob([JSON.stringify(exportObj())], { type: 'application/json' });
+  if (await shareOrDownload(blob, `city-collection-${todayStr()}.json`, 'My cities')) {
+    ls.set('lastBackup', String(Date.now()));
+    $('reminder').hidden = true;
+    paintBackupInfo();
+    toast('Backup saved');
+  }
+}
+$('exportBtn').addEventListener('click', doBackup);
+
+function paintBackupInfo() {
+  const t = +ls.get('lastBackup', 0);
+  $('backupInfo').textContent = t ? `Last backup: ${new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}` : 'No backup yet';
+}
+const MONTH = 30 * 864e5;
+function checkReminder() {
+  if (!mine.cities.size || view) return;
+  const now = Date.now();
+  const base = +ls.get('lastBackup', 0) || +ls.get('backupBase', 0) || now;
+  if (!ls.get('backupBase', '')) ls.set('backupBase', String(now));
+  const snooze = +ls.get('backupSnooze', 0);
+  if (now - base > MONTH && now > snooze) $('reminder').hidden = false;
+}
+$('remSave').addEventListener('click', doBackup);
+$('remLater').addEventListener('click', () => { ls.set('backupSnooze', String(Date.now() + 7 * 864e5)); $('reminder').hidden = true; });
 
 async function readFile(input) {
   const f = input.files && input.files[0];
@@ -557,10 +670,10 @@ async function readFile(input) {
     const obj = JSON.parse(await f.text());
     if (!obj || !Array.isArray(obj.cities)) throw new Error('bad');
     const list = obj.cities.filter(c => c && typeof c.id === 'string' && typeof c.name === 'string' && Number.isFinite(+c.lat) && Number.isFinite(+c.lon))
-      .map(c => ({ id: c.id, name: c.name, cc: String(c.cc || '').toLowerCase().slice(0, 2), country: String(c.country || ''), region: String(c.region || ''),
+      .map(c => normRec({ id: c.id, name: c.name, cc: String(c.cc || '').toLowerCase().slice(0, 2), country: String(c.country || ''), region: String(c.region || ''),
         lat: +c.lat, lon: +c.lon, bbox: Array.isArray(c.bbox) && c.bbox.length === 4 ? c.bbox.map(Number) : null,
         geom: c.geom && /Polygon/.test(c.geom.type) ? c.geom : null, kind: String(c.kind || ''),
-        date: /^\d{4}-\d{2}-\d{2}$/.test(c.date || '') ? c.date : '', note: String(c.note || ''), added: +c.added || Date.now() }));
+        visits: c.visits, years: c.years, date: c.date, note: c.note, added: +c.added || Date.now() }));
     (obj.countries || []).forEach(k => {
       if (k && /^[a-z]{2}$/.test(k.cc) && k.geom && /Polygon/.test(k.geom.type) && !countryGeo.has(k.cc)) { countryGeo.set(k.cc, k.geom); db.put('countries', { cc: k.cc, geom: k.geom }); }
     });
@@ -575,29 +688,52 @@ $('importFile').addEventListener('change', async e => {
   for (const c of list) {
     const old = mine.cities.get(c.id);
     if (!old) { mine.cities.set(c.id, c); await db.put('cities', c); added++; }
-    else if ((!old.date && c.date) || (!old.note && c.note)) { old.date = old.date || c.date; old.note = old.note || c.note; await db.put('cities', old); }
+    else {
+      const m = normRec({ ...old, years: [...old.years, ...c.years], visits: Math.max(old.visits, c.visits), note: old.note || c.note });
+      mine.cities.set(c.id, m); await db.put('cities', m);
+    }
   }
   refresh(); ensureAllCountries();
   toast(added ? `Added ${cities(added)}` : 'No new cities in that file');
   setTab('map'); fitAll();
 });
 
-/* ---------- a friend's map ---------- */
+/* ---------- a friend's map and comparing ---------- */
+function paintFriendBar() {
+  const list = [...view.cities.values()];
+  $('friendText').innerHTML = compare
+    ? `<span class="legend"><span><i class="me"></i>You</span><span><i class="fr"></i>Friend</span><span><i class="both"></i>Both</span></span>`
+    : esc(`${view.label}: ${cities(list.length)}, ${countries(new Set(list.map(c => c.cc)).size)}`);
+  $('friendCompare').textContent = compare ? 'Theirs only' : 'Compare';
+  $('friendCompare').hidden = !mine.cities.size;
+}
+function buildCompare() {
+  const m = new Map();
+  view.cities.forEach((c, id) => m.set(id, { ...c, who: mine.cities.has(id) ? 'both' : 'friend' }));
+  mine.cities.forEach((c, id) => { if (!m.has(id)) m.set(id, { ...c, who: 'me' }); else m.set(id, { ...c, who: 'both' }); });
+  return { cities: m };
+}
 function enterView(list, label) {
-  view = { cities: new Map(list.map(c => [c.id, c])), label };
-  $('friendText').textContent = `${label}: ${cities(list.length)}, ${countries(new Set(list.map(c => c.cc)).size)}`;
+  view = { cities: new Map(list.map(c => [c.id, normRec(c)])), label };
+  compare = null;
   $('friendBar').hidden = false;
+  $('reminder').hidden = true;
+  paintFriendBar();
   closeSheet(); clearPreview();
   refresh(); ensureAllCountries();
   setTab('map'); fitAll();
 }
 function exitView() {
-  view = null;
+  view = null; compare = null;
   $('friendBar').hidden = true;
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   closeSheet(); refresh(); fitAll();
 }
 $('friendClose').addEventListener('click', exitView);
+$('friendCompare').addEventListener('click', () => {
+  compare = compare ? null : buildCompare();
+  paintFriendBar(); closeSheet(); refresh(); ensureAllCountries(); fitAll();
+});
 $('friendFile').addEventListener('change', async e => {
   const list = await readFile(e.target);
   if (list) enterView(list, "Friend's map");
@@ -611,7 +747,8 @@ async function pipe(bytes, stream) { return new Uint8Array(await new Response(ne
 
 $('shareBtn').addEventListener('click', async () => {
   if (!mine.cities.size) { toast('Mark at least one city first'); return; }
-  const payload = JSON.stringify([...mine.cities.values()].map(c => c.date ? [c.id, c.date] : [c.id]));
+  // Each city: [osm id] or [osm id, visits, ...years]
+  const payload = JSON.stringify([...mine.cities.values()].map(c => (c.visits > 1 || c.years.length) ? [c.id, c.visits, ...c.years.map(Number)] : [c.id]));
   let code;
   const raw = new TextEncoder().encode(payload);
   if (typeof CompressionStream !== 'undefined') code = 'z' + b64u.enc(await pipe(raw, new CompressionStream('deflate-raw')));
@@ -630,23 +767,107 @@ async function openShareLink(code) {
     const json = code[0] === 'z' ? new TextDecoder().decode(await pipe(bytes, new DecompressionStream('deflate-raw'))) : new TextDecoder().decode(bytes);
     const items = JSON.parse(json).filter(x => Array.isArray(x) && /^[NWR]\d+$/.test(x[0]));
     if (!items.length) throw new Error('empty');
-    const dates = new Map(items.map(x => [x[0], /^\d{4}-\d{2}-\d{2}$/.test(x[1] || '') ? x[1] : '']));
+    const extra = new Map(items.map(x => [x[0], typeof x[1] === 'number' ? { visits: x[1], years: x.slice(2) } : { date: x[1] }]));
     $('friendBar').hidden = false;
+    $('friendCompare').hidden = true;
     $('friendText').innerHTML = `<span class="spin"></span>&nbsp; Loading your friend's map…`;
     const out = [];
     for (let i = 0; i < items.length; i += 50) {
       const ids = items.slice(i, i + 50).map(x => x[0]).join(',');
       const r = await nomi('/lookup', { osm_ids: ids, ...CITY_Q });
-      (r || []).forEach(it => { const c = norm(it); c.date = dates.get(c.id) || ''; c.note = ''; out.push(c); });
+      (r || []).forEach(it => { const c = norm(it); out.push(normRec({ ...c, ...(extra.get(c.id) || {}) })); });
       $('friendText').innerHTML = `<span class="spin"></span>&nbsp; Loading your friend's map… ${Math.min(i + 50, items.length)} of ${items.length}`;
     }
     enterView(out, "Friend's map");
   } catch (e) {
     console.warn(e);
     $('friendBar').hidden = true;
-    toast('The link is broken, or search did not respond');
+    toast(navigator.onLine === false ? "You're offline. Opening a friend's link needs internet." : 'The link is broken, or search did not respond');
   }
 }
+
+/* ---------- summary picture ---------- */
+function snapshotMap() {
+  return new Promise(resolve => {
+    let done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); } };
+    const grab = () => {
+      map.once('render', () => { try { finish(map.getCanvas().toDataURL('image/png')); } catch (e) { finish(null); } });
+      map.triggerRepaint();
+    };
+    map.once('idle', grab);
+    map.triggerRepaint();
+    setTimeout(grab, 7000);
+    setTimeout(() => finish(null), 9000);
+  });
+}
+const loadImg = src => new Promise(r => { if (!src) return r(null); const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; });
+function rrect(g, x, y, w, h, r) { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); }
+
+async function makePoster() {
+  if (!mine.cities.size) { toast('Mark at least one city first'); return; }
+  $('posterOut').innerHTML = '<p class="muted"><span class="spin"></span>&nbsp; Drawing your picture…</p>';
+  $('poster').hidden = false;
+  setTab('map'); closeSheet();
+  // Fit the cities into the centre band that ends up in the picture.
+  const A = (1080 - 128) / 600, cw = map.getContainer().clientWidth, ch = map.getContainer().clientHeight;
+  const band = cw / ch < A ? { tb: (ch - cw / A) / 2 + 16, lr: 24 } : { tb: 24, lr: (cw - ch * A) / 2 + 16 };
+  fitAll(false, { top: band.tb, bottom: band.tb, left: band.lr, right: band.lr });
+  const shot = await loadImg(await snapshotMap());
+  const dark = theme === 'dark';
+  const C = colors();
+  const ink = dark ? '#eceef2' : '#16181d', muted = dark ? '#9097a3' : '#6b7079', bg = dark ? '#14161a' : '#f6f5f2', card = dark ? '#1d2026' : '#ffffff', line = dark ? '#2c3038' : '#e4e2dc';
+  const W = 1080, H = 1350, P = 64;
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d');
+  const F = (w, s) => `${w} ${s}px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, system-ui, sans-serif`;
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.fillStyle = ink; g.font = F(800, 64); g.textBaseline = 'alphabetic';
+  g.fillText('My City Collection', P, 120);
+  g.fillStyle = muted; g.font = F(500, 30);
+  g.fillText(new Date().toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }), P, 166);
+  // map
+  const mx = P, my = 204, mw = W - 2 * P, mh = 600;
+  g.save(); rrect(g, mx, my, mw, mh, 36); g.clip();
+  g.fillStyle = card; g.fillRect(mx, my, mw, mh);
+  if (shot) {
+    const s = Math.max(mw / shot.width, mh / shot.height);
+    const sw = mw / s, sh = mh / s;
+    g.drawImage(shot, (shot.width - sw) / 2, (shot.height - sh) / 2, sw, sh, mx, my, mw, mh);
+  }
+  g.restore();
+  // stats
+  const list = [...mine.cities.values()];
+  const rows = groupByCountry(list);
+  const nC = rows.filter(r => r.cc !== '?').length;
+  const stats = [[list.length, plural(list.length, 'city', 'cities'), C.accent], [nC, plural(nC, 'country', 'countries'), ink], [`${Math.round(nC / WORLD * 100)}%`, 'of the world', ink]];
+  const sw3 = (W - 2 * P - 2 * 24) / 3;
+  stats.forEach(([v, l, col], i) => {
+    const x = P + i * (sw3 + 24), y = 840;
+    g.fillStyle = card; rrect(g, x, y, sw3, 150, 28); g.fill();
+    g.fillStyle = col; g.font = F(800, 64); g.fillText(String(v), x + 28, y + 84);
+    g.fillStyle = muted; g.font = F(500, 28); g.fillText(l, x + 28, y + 124);
+  });
+  // top countries
+  const top = rows.filter(r => r.cc !== '?').slice(0, 4);
+  const max = top.length ? top[0].arr.length : 1;
+  top.forEach((r, i) => {
+    const y = 1056 + i * 64;
+    g.font = F(400, 40); g.fillStyle = ink; g.fillText(flag(r.cc), P, y + 14);
+    g.font = F(600, 32); g.fillText(r.name.length > 22 ? r.name.slice(0, 21) + '…' : r.name, P + 70, y + 10);
+    const bx = P + 470, bw = W - P - bx - 80;
+    g.fillStyle = line; rrect(g, bx, y - 6, bw, 12, 6); g.fill();
+    g.fillStyle = C.accent; rrect(g, bx, y - 6, Math.max(12, bw * r.arr.length / max), 12, 6); g.fill();
+    g.fillStyle = ink; g.font = F(800, 36); g.textAlign = 'right'; g.fillText(String(r.arr.length), W - P, y + 12); g.textAlign = 'left';
+  });
+  g.fillStyle = muted; g.font = F(500, 24); g.fillText('City Collection', P, H - 48);
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  const url = URL.createObjectURL(blob);
+  $('posterOut').innerHTML = `<img src="${url}" alt="Summary picture of my city collection">`;
+  $('posterShare').onclick = () => shareOrDownload(blob, `my-cities-${todayStr()}.png`, 'My City Collection');
+  fitAll();
+}
+$('posterClose').addEventListener('click', () => { $('poster').hidden = true; });
 
 /* ---------- theme and misc ---------- */
 function paintSeg() { document.querySelectorAll('#themeSeg button').forEach(b => b.setAttribute('aria-checked', b.dataset.v === themePref)); }
@@ -675,6 +896,7 @@ $('wipeBtn').addEventListener('click', async () => {
 document.addEventListener('keydown', e => {
   if (e.key !== 'Escape') return;
   if (!$('dialog').hidden) { $('dlgNo').click(); return; }
+  if (!$('poster').hidden) { $('poster').hidden = true; return; }
   if (!results.hidden) { results.hidden = true; return; }
   if (!sheet.hidden) { clearPreview(); closeSheet(); return; }
   if (!$('totals').hidden || !$('more').hidden) setTab('map');
@@ -684,13 +906,16 @@ document.addEventListener('keydown', e => {
 (async () => {
   const [cs, ks] = await Promise.all([db.all('cities'), db.all('countries')]);
   ks.forEach(k => countryGeo.set(k.cc, k.geom));
-  cs.forEach(c => mine.cities.set(c.id, c));
+  cs.forEach(c => mine.cities.set(c.id, normRec(c)));
   refresh();
+  paintBackupInfo();
+  if (mine.cities.size) askPersist();
   const m = location.hash.match(/^#share=([zj][A-Za-z0-9_-]+)$/);
   if (m) openShareLink(m[1]);
   else {
     if (mine.cities.size) { if (map.loaded()) fitAll(false); else map.once('load', () => fitAll(false)); }
     ensureAllCountries();
+    checkReminder();
   }
 })();
 
