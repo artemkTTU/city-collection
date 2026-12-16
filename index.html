@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>City Collection</title>
+<meta name="description" content="A personal map of the cities you have visited">
+<meta name="theme-color" content="#f6f5f2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#14161a" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Cities">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map" aria-label="Map"></div>
+
+<header id="top">
+  <form id="searchForm" role="search" autocomplete="off">
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="q" type="search" placeholder="Find a city, e.g. Kufstein" enterkeyhint="search" aria-label="Search for a city">
+    <button type="button" id="clearQ" class="icon-btn" aria-label="Clear" hidden>
+      <svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>
+    </button>
+    <button type="submit" id="goQ" class="go">Search</button>
+  </form>
+  <div id="results" class="card" hidden></div>
+  <div id="friendBar" class="card" hidden>
+    <span id="friendText"></span>
+    <button id="friendClose" class="chip">Close</button>
+  </div>
+</header>
+
+<button id="locate" class="fab" aria-label="Show all my cities" title="Show all my cities">
+  <svg class="ico" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+</button>
+
+<section id="sheet" class="card" hidden aria-live="polite"></section>
+
+<section id="totals" class="panel" hidden>
+  <div class="panel-in">
+    <h1>My collection</h1>
+    <div id="totalsBody"></div>
+  </div>
+</section>
+
+<section id="more" class="panel" hidden>
+  <div class="panel-in">
+    <h1>More</h1>
+    <div class="group">
+      <h2>Backup</h2>
+      <p class="muted">Your data lives only in this browser on this device. Save a backup file now and then so nothing gets lost.</p>
+      <button class="row-btn" id="exportBtn">Save to file (.json)</button>
+      <label class="row-btn" for="importFile">Load from file and add to mine</label>
+      <input type="file" id="importFile" accept=".json,application/json" hidden>
+    </div>
+    <div class="group">
+      <h2>Friends</h2>
+      <button class="row-btn" id="shareBtn">Copy a link to my map</button>
+      <label class="row-btn" for="friendFile">Open a friend's map from a file</label>
+      <input type="file" id="friendFile" accept=".json,application/json" hidden>
+      <p class="muted">Your friend sees your map read-only. Their own cities stay untouched.</p>
+    </div>
+    <div class="group">
+      <h2>Appearance</h2>
+      <div class="seg" id="themeSeg" role="radiogroup" aria-label="Theme">
+        <button data-v="auto" role="radio">System</button>
+        <button data-v="light" role="radio">Light</button>
+        <button data-v="dark" role="radio">Dark</button>
+      </div>
+    </div>
+    <div class="group">
+      <h2>Danger zone</h2>
+      <button class="row-btn danger" id="wipeBtn">Delete all my cities</button>
+    </div>
+    <p class="muted small">Map: © <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>, © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>. Search: <a href="https://nominatim.org" target="_blank" rel="noopener">Nominatim</a>.</p>
+  </div>
+</section>
+
+<nav id="tabs" role="tablist">
+  <button role="tab" data-tab="map" aria-selected="true">
+    <svg class="ico" viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg><span>Map</span>
+  </button>
+  <button role="tab" data-tab="totals" aria-selected="false">
+    <svg class="ico" viewBox="0 0 24 24"><path d="M5 20V10M12 20V4M19 20v-7"/></svg><span>Totals</span>
+  </button>
+  <button role="tab" data-tab="more" aria-selected="false">
+    <svg class="ico" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg><span>More</span>
+  </button>
+</nav>
+
+<div id="dialog" class="scrim" hidden>
+  <div class="card dlg" role="dialog" aria-modal="true">
+    <p id="dlgText"></p>
+    <div class="dlg-actions">
+      <button id="dlgNo" class="chip">Cancel</button>
+      <button id="dlgYes" class="chip solid">Yes</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" role="status" hidden></div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
